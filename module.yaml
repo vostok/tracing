@@ -29,7 +29,7 @@ notests *default:
     - vostok.devtools
     - vostok.context
     - vostok.tracing.abstractions
-    - vostok.commons.collections/src
+    - vostok.commons.collections/src@setunsafe-shared
     - vostok.commons.time/src
     - vostok.commons.environment/src
     - vostok.commons.threading/src
