@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using JetBrains.Annotations;
 using Vostok.Commons.Environment;
 using Vostok.Commons.Time;
@@ -16,6 +17,8 @@ namespace Vostok.Tracing
 
         private volatile SpanMetadata metadata;
         private volatile SpanAnnotations annotations;
+        private bool annotationsShared;
+        private bool updatingAnnotations;
 
         public SpanBuilder(
             [NotNull] TracerSettings settings,
@@ -31,11 +34,52 @@ namespace Vostok.Tracing
             watch = Stopwatch.StartNew();
         }
 
-        public ISpan CurrentSpan => new Span(metadata, annotations);
+        public ISpan CurrentSpan
+        {
+            get
+            {
+                annotationsShared = true;
+                return new Span(metadata, annotations);
+            }
+        }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void SetAnnotation(string key, object value, bool allowOverwrite = true)
         {
-            annotations = annotations.Set(key, value, allowOverwrite);
+            if (updatingAnnotations)
+            {
+                // The outer call has already entered SetOwnedAnnotation, which sets
+                // updatingAnnotations. Only then can a user-defined Equals/GetHashCode
+                // callback reenter SetAnnotation and reach this branch. Keep the
+                // outer update's storage immutable and its shared flag conservative.
+                annotations = annotations.Set(key, value, allowOverwrite);
+                annotationsShared = true;
+                return;
+            }
+
+            // Speculative fast path: immutable updates need no reentrancy guard, so avoid
+            // the guarded helper and its flag writes. Always using the SetOwnedAnnotation is also correct;
+            // the CPU benefit of this separate branch has not been measured in isolation.
+            if (annotationsShared)
+            {
+                annotations = annotations.SetUnsafe(key, value, allowOverwrite, ref annotationsShared);
+                return;
+            }
+
+            SetOwnedAnnotation(key, value, allowOverwrite);
+        }
+
+        private void SetOwnedAnnotation(string key, object value, bool allowOverwrite)
+        {
+            updatingAnnotations = true;
+            try
+            {
+                annotations = annotations.SetUnsafe(key, value, allowOverwrite, ref annotationsShared);
+            }
+            finally
+            {
+                updatingAnnotations = false;
+            }
         }
 
         public void SetBeginTimestamp(DateTimeOffset timestamp)

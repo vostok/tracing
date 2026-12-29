@@ -254,15 +254,77 @@ namespace Vostok.Tracing.Tests
         }
 
         [Test]
-        public void CurrentSpan_property_should_return_an_immutable_value_unaffected_by_further_annotation_changes()
+        public void CurrentSpan_should_preserve_snapshots_across_annotation_growth_and_overwrites()
         {
-            builder.SetAnnotation("k1", "v1");
+            const int annotationCount = 24;
+            var initial = builder.CurrentSpan;
+            var initialCount = initial.Annotations.Count;
+            for (var i = 0; i < annotationCount - initialCount; i++)
+                builder.SetAnnotation("key" + i, "value");
+            var populated = builder.CurrentSpan;
 
-            var snapshot = builder.CurrentSpan;
+            builder.SetAnnotation("key0", "updated");
+            builder.SetAnnotation("key1", "also updated");
+            builder.SetAnnotation("later", "added");
+            var final = builder.CurrentSpan;
 
-            builder.SetAnnotation("k2", "v2");
+            initial.Annotations.Count.Should().Be(initialCount);
+            initial.Annotations.ContainsKey("key0").Should().BeFalse();
+            populated.Annotations.Count.Should().Be(annotationCount);
+            populated.Annotations["key0"].Should().Be("value");
+            populated.Annotations["key1"].Should().Be("value");
+            populated.Annotations.ContainsKey("later").Should().BeFalse();
+            final.Annotations["key0"].Should().Be("updated");
+            final.Annotations["key1"].Should().Be("also updated");
+            final.Annotations["later"].Should().Be("added");
+        }
 
-            snapshot.Annotations.ContainsKey("k2").Should().BeFalse();
+        [TestCase(false)]
+        [TestCase(true)]
+        public void Snapshot_published_during_nested_value_comparison_should_stay_immutable(bool alreadyShared)
+        {
+            builder.SetAnnotation("key", "old");
+            builder.SetAnnotation("other", "before");
+            if (alreadyShared)
+                _ = builder.CurrentSpan;
+            ISpan snapshot = null;
+            var value = new SnapshottingValue(() =>
+            {
+                snapshot = builder.CurrentSpan;
+                builder.SetAnnotation("other", "nested update");
+            });
+
+            builder.SetAnnotation("key", value);
+
+            snapshot.Should().NotBeNull();
+            snapshot.Annotations["key"].Should().Be("old");
+            snapshot.Annotations["other"].Should().Be("before");
+            builder.CurrentSpan.Annotations["key"].Should().BeSameAs(value);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void Sent_span_should_stay_immutable_even_when_sender_throws(bool senderThrows)
+        {
+            builder.SetAnnotation("key", "before send");
+            if (senderThrows)
+                sender.When(s => s.Send(Arg.Any<ISpan>())).Do(info =>
+                {
+                    observedSpan = info.Arg<ISpan>();
+                    throw new InvalidOperationException("Sender failed.");
+                });
+
+            Action dispose = () => builder.Dispose();
+            if (senderThrows)
+                dispose.Should().Throw<InvalidOperationException>();
+            else
+                dispose();
+
+            builder.SetAnnotation("key", "after send");
+            builder.SetAnnotation("later", "added");
+
+            observedSpan.Annotations["key"].Should().Be("before send");
+            observedSpan.Annotations.ContainsKey("later").Should().BeFalse();
         }
 
         [Test]
@@ -278,6 +340,21 @@ namespace Vostok.Tracing.Tests
 
             snapshot.BeginTimestamp.Should().Be(beginTimestamp);
             snapshot.EndTimestamp.Should().Be(endTimestamp);
+        }
+
+        private class SnapshottingValue
+        {
+            private readonly Action snapshot;
+
+            public SnapshottingValue(Action snapshot) => this.snapshot = snapshot;
+
+            public override bool Equals(object obj)
+            {
+                snapshot();
+                return false;
+            }
+
+            public override int GetHashCode() => 0;
         }
 
         private void InitializeBuilder()
