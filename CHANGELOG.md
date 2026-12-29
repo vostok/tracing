@@ -1,3 +1,7 @@
+## 0.1.10 (29-12-2026):
+
+Minor optimization: use `SetUnsafe` for annotations collection (`ImmutableArrayDictionary`) if we can guarantee ownership.
+
 ## 0.1.9 (26-08-2025):
 
 Minor optimisation: pre-create a bigger ImmutableArrayDictionary for spans.
